@@ -1,8 +1,3 @@
-/* ============================================================
- * 入口：按顺序初始化各模块
- * 加载顺序（HTML 中 <script> 的顺序）：
- *   saf.js → common.js → tax.js → scanner.js → pdf.js → app.js
- * ============================================================ */
 document.addEventListener('DOMContentLoaded', () => {
   try {
     Saf.init();
@@ -10,8 +5,8 @@ document.addEventListener('DOMContentLoaded', () => {
     Tax.init();
     Scanner.init();
     PdfModule.init();
+    TransferModule.init(); // 初始化互传模块
   } catch (err) {
     console.error('模块初始化失败:', err);
-    alert('应用初始化失败：' + err.message);
   }
 });

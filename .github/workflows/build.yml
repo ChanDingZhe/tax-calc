@@ -38,7 +38,6 @@ jobs:
           KEY_PASS: ${{ secrets.KEYSTORE_KEY_PASS }}
         run: |
           set -e
-          set -x
 
           if [ -z "$STORE_PASS" ] || [ -z "$KEY_PASS" ]; then
             echo "::error::KEYSTORE_STORE_PASS or KEYSTORE_KEY_PASS secret is missing"
@@ -50,7 +49,7 @@ jobs:
           npx cap add android
           npx cap sync
 
-          # 1. 注入权限与原生 SAF
+          # 1. 注入权限与原生 SAF + 局域网互传逻辑
           python3 - << 'EOF'
           manifest_path = "android/app/src/main/AndroidManifest.xml"
           s = open(manifest_path).read()
@@ -61,6 +60,10 @@ jobs:
               <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
               <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
               <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+              <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
           """
           open(manifest_path, "w").write(s.replace("</manifest>", perms + "\n</manifest>"))
 
@@ -78,9 +81,16 @@ jobs:
           import com.getcapacitor.BridgeActivity;
           import java.io.OutputStream;
           import java.net.URLDecoder;
+          import java.io.InputStream;
+          import java.net.ServerSocket;
+          import java.net.Socket;
+          import java.net.DatagramSocket;
+          import java.net.DatagramPacket;
+          import java.net.InetAddress;
 
           public class MainActivity extends BridgeActivity {
               private static final int REQ_PICK_DIR = 9527;
+              private Uri currentTreeUri = null;
 
               @Override
               public void onCreate(Bundle savedInstanceState) {
@@ -98,6 +108,7 @@ jobs:
                           final int takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
                           try {
                               getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
+                              currentTreeUri = treeUri;
                           } catch (Exception ignored) {}
 
                           String readablePath = parseReadablePath(treeUri);
@@ -139,25 +150,87 @@ jobs:
                       try {
                           Uri treeUri = Uri.parse(treeUriStr);
                           DocumentFile pickedDir = DocumentFile.fromTreeUri(MainActivity.this, treeUri);
-                          if (pickedDir == null || !pickedDir.canWrite()) {
-                              return "ERR:无写入权限，请重新选择文件夹";
-                          }
+                          if (pickedDir == null || !pickedDir.canWrite()) return "ERR:无写入权限";
                           DocumentFile existing = pickedDir.findFile(fileName);
                           if (existing != null) existing.delete();
-
                           DocumentFile newFile = pickedDir.createFile(mimeType, fileName);
-                          if (newFile == null) {
-                              return "ERR:创建文件失败";
-                          }
+                          if (newFile == null) return "ERR:创建文件失败";
                           byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);
                           try (OutputStream out = getContentResolver().openOutputStream(newFile.getUri())) {
                               out.write(bytes);
                               out.flush();
                           }
                           return "OK:" + parseReadablePath(treeUri) + "/" + fileName;
-                      } catch (Exception e) {
-                          return "ERR:" + e.getMessage();
-                      }
+                      } catch (Exception e) { return "ERR:" + e.getMessage(); }
+                  }
+
+                  @JavascriptInterface
+                  public void startDiscovery() {
+                      new Thread(() -> {
+                          try {
+                              DatagramSocket socket = new DatagramSocket();
+                              socket.setBroadcast(true);
+                              String msg = "SCANTOOLS_DISCOVER";
+                              byte[] buffer = msg.getBytes();
+                              InetAddress broadcastAddr = InetAddress.getByName("255.255.255.255");
+                              DatagramPacket packet = new DatagramPacket(buffer, buffer.length, broadcastAddr, 8888);
+                              socket.send(packet);
+                              socket.close();
+                          } catch (Exception e) { e.printStackTrace(); }
+                      }).start();
+                  }
+
+                  @JavascriptInterface
+                  public void startHttpReceiver() {
+                      new Thread(() -> {
+                          try {
+                              new Thread(() -> {
+                                  try {
+                                      DatagramSocket udpSocket = new DatagramSocket(8888);
+                                      byte[] buffer = new byte[1024];
+                                      while (true) {
+                                          DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+                                          udpSocket.receive(packet);
+                                          String msg = new String(packet.getData(), 0, packet.getLength());
+                                          if (msg.equals("SCANTOOLS_DISCOVER")) {
+                                              String reply = android.os.Build.MODEL;
+                                              byte[] replyBuf = reply.getBytes();
+                                              DatagramPacket replyPacket = new DatagramPacket(replyBuf, replyBuf.length, packet.getAddress(), packet.getPort());
+                                              udpSocket.send(replyPacket);
+                                          }
+                                      }
+                                  } catch (Exception e) { e.printStackTrace(); }
+                              }).start();
+
+                              ServerSocket serverSocket = new ServerSocket(8889);
+                              while (true) {
+                                  Socket client = serverSocket.accept();
+                                  new Thread(() -> handleClient(client)).start();
+                              }
+                          } catch (Exception e) { e.printStackTrace(); }
+                      }).start();
+                  }
+
+                  private void handleClient(Socket client) {
+                      try {
+                          InputStream in = client.getInputStream();
+                          if (currentTreeUri != null) {
+                              DocumentFile pickedDir = DocumentFile.fromTreeUri(MainActivity.this, currentTreeUri);
+                              DocumentFile newFile = pickedDir.createFile("application/octet-stream", "received_file.tmp");
+                              if (newFile != null) {
+                                  OutputStream out = getContentResolver().openOutputStream(newFile.getUri());
+                                  byte[] buf = new byte[8192];
+                                  int len;
+                                  while ((len = in.read(buf)) != -1) {
+                                      out.write(buf, 0, len);
+                                  }
+                                  out.close();
+                              }
+                          }
+                          client.close();
+                          String js = "window.onFileReceived && window.onFileReceived();";
+                          getBridge().getWebView().post(() -> getBridge().getWebView().evaluateJavascript(js, null));
+                      } catch (Exception e) { e.printStackTrace(); }
                   }
               }
           }
@@ -199,10 +272,8 @@ jobs:
           # 3. 确保 documentfile 依赖存在
           echo "dependencies { implementation 'androidx.documentfile:documentfile:1.0.1' }" >> android/app/build.gradle
 
-          # 4. 🌟 暴力替换所有图标（包括自适应图标的前景和背景）
+          # 4. 暴力替换所有图标（如果有 resources/icon.png）
           if [ -f "resources/icon.png" ]; then
-            echo "找到 resources/icon.png，替换所有尺寸图标..."
-            # 循环覆盖各个密度的普通 ic_launcher
             for dir in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
               if [ -d "android/app/src/main/res/$dir" ]; then
                 cp resources/icon.png android/app/src/main/res/$dir/ic_launcher.png
@@ -210,9 +281,6 @@ jobs:
                 cp resources/icon.png android/app/src/main/res/$dir/ic_launcher_foreground.png
               fi
             done
-            
-            # 核心：修改 anydpi-v26 里的自适应图标 XML，让它直接把 icon.png 作为全图使用
-            # 这样就能解决 Android 8.0+ 只显示默认绿色图标的问题
             adaptive_dir="android/app/src/main/res/mipmap-anydpi-v26"
             if [ -d "$adaptive_dir" ]; then
               cat > "$adaptive_dir/ic_launcher.xml" << 'XML_EOF'
@@ -224,10 +292,6 @@ jobs:
           XML_EOF
               cp "$adaptive_dir/ic_launcher.xml" "$adaptive_dir/ic_launcher_round.xml"
             fi
-            
-            echo "图标替换完成。"
-          else
-            echo "::warning::未找到 resources/icon.png，将使用默认图标。"
           fi
 
           cd android
