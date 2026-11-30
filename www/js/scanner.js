@@ -16,6 +16,7 @@ const Scanner = (() => {
   let corners = [];
   let draggingIdx = -1;
   let warpedRawData = null;
+  let isBound = false; // 🌟 防止重复绑定的标志位
 
   const STEP_UPLOAD = 'scan-step-upload';
   const STEP_CROP = 'scan-step-crop';
@@ -38,7 +39,6 @@ const Scanner = (() => {
         });
         loadImage(photo.dataUrl);
       } else {
-        // 如果没有 Capacitor 相机插件，降级为触发原生文件选择（通常手机会弹出相机/相册选项）
         scanInput.setAttribute('capture', 'environment');
         scanInput.click();
       }
@@ -510,6 +510,9 @@ const Scanner = (() => {
 
   /* ---------------- 初始化 ---------------- */
   function init() {
+    if (isBound) return; // 🌟 如果已经绑定过，直接退出，防止触发两次
+    isBound = true;
+
     scanInput = document.getElementById('scanInput');
     cropCanvas = document.getElementById('cropCanvas');
     resultCanvas = document.getElementById('resultCanvas');
@@ -520,14 +523,12 @@ const Scanner = (() => {
     detectHintEl = document.getElementById('detectHint');
     saveBtn = document.getElementById('saveScanBtn');
 
-    // 🔴 关键修复：绑定拍照按钮
     document.querySelector('[data-action="take-photo"]')
       ?.addEventListener('click', takePhoto);
 
-    // 🔴 关键修复：绑定相册按钮
     document.querySelector('[data-action="pick-album"]')
       ?.addEventListener('click', () => {
-        scanInput.removeAttribute('capture'); // 确保选相册时不强制打开相机
+        scanInput.removeAttribute('capture');
         scanInput.click();
       });
       
@@ -540,7 +541,6 @@ const Scanner = (() => {
       scanInput.value = '';
     });
 
-    // 框选步骤按钮
     document.querySelector('[data-action="reset-scan"]')
       ?.addEventListener('click', resetScan);
     document.querySelector('[data-action="auto-detect"]')
@@ -550,7 +550,6 @@ const Scanner = (() => {
     document.querySelector('[data-action="process-perspective"]')
       ?.addEventListener('click', processPerspective);
 
-    // 结果步骤按钮
     document.querySelectorAll('.filter-bar button').forEach(btn => {
       btn.addEventListener('click', () => applyFilter(btn.dataset.filter));
     });
@@ -558,7 +557,6 @@ const Scanner = (() => {
       ?.addEventListener('click', backToCrop);
     saveBtn?.addEventListener('click', saveScanFile);
     
-    // 加入 PDF 列表按钮
     document.querySelector('[data-action="add-scan-to-pdf"]')
       ?.addEventListener('click', () => {
         const dataUrl = getCurrentImageDataUrl();
@@ -573,7 +571,6 @@ const Scanner = (() => {
         }
       });
 
-    // Canvas 指针事件
     cropCanvas.addEventListener('touchstart', onPointerDown, { passive: false });
     cropCanvas.addEventListener('touchmove', onPointerMove, { passive: false });
     cropCanvas.addEventListener('touchend', onPointerUp);
