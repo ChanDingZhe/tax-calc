@@ -87,10 +87,13 @@ jobs:
           import java.net.DatagramSocket;
           import java.net.DatagramPacket;
           import java.net.InetAddress;
+          import java.net.InetSocketAddress;
+          import java.net.DatagramSocket;
 
           public class MainActivity extends BridgeActivity {
               private static final int REQ_PICK_DIR = 9527;
               private Uri currentTreeUri = null;
+              private boolean isListening = false;
 
               @Override
               public void onCreate(Bundle savedInstanceState) {
@@ -164,6 +167,7 @@ jobs:
                       } catch (Exception e) { return "ERR:" + e.getMessage(); }
                   }
 
+                  // 发送广播寻找设备
                   @JavascriptInterface
                   public void startDiscovery() {
                       new Thread(() -> {
@@ -175,35 +179,58 @@ jobs:
                               InetAddress broadcastAddr = InetAddress.getByName("255.255.255.255");
                               DatagramPacket packet = new DatagramPacket(buffer, buffer.length, broadcastAddr, 8888);
                               socket.send(packet);
+                              
+                              // 等待1秒看是否有单播回复（简化版：如果是同一网段，对方回复单播）
+                              socket.setSoTimeout(1500);
+                              byte[] recvBuf = new byte[1024];
+                              try {
+                                  while(true) {
+                                      DatagramPacket recvPacket = new DatagramPacket(recvBuf, recvBuf.length);
+                                      socket.receive(recvPacket);
+                                      String response = new String(recvPacket.getData(), 0, recvPacket.getLength());
+                                      String ip = recvPacket.getAddress().getHostAddress();
+                                      String js = String.format("window.onDeviceFound && window.onDeviceFound(%s, %s);",
+                                          org.json.JSONObject.quote(ip), org.json.JSONObject.quote(response));
+                                      getBridge().getWebView().post(() -> getBridge().getWebView().evaluateJavascript(js, null));
+                                  }
+                              } catch (java.net.SocketTimeoutException timeout) {
+                                  // 超时正常退出
+                              }
                               socket.close();
                           } catch (Exception e) { e.printStackTrace(); }
                       }).start();
                   }
 
+                  // 开启接收服务
                   @JavascriptInterface
                   public void startHttpReceiver() {
+                      if (isListening) return;
+                      isListening = true;
+                      
                       new Thread(() -> {
                           try {
-                              new Thread(() -> {
-                                  try {
-                                      DatagramSocket udpSocket = new DatagramSocket(8888);
-                                      byte[] buffer = new byte[1024];
-                                      while (true) {
-                                          DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
-                                          udpSocket.receive(packet);
-                                          String msg = new String(packet.getData(), 0, packet.getLength());
-                                          if (msg.equals("SCANTOOLS_DISCOVER")) {
-                                              String reply = android.os.Build.MODEL;
-                                              byte[] replyBuf = reply.getBytes();
-                                              DatagramPacket replyPacket = new DatagramPacket(replyBuf, replyBuf.length, packet.getAddress(), packet.getPort());
-                                              udpSocket.send(replyPacket);
-                                          }
-                                      }
-                                  } catch (Exception e) { e.printStackTrace(); }
-                              }).start();
+                              // 1. 开启 UDP 监听
+                              DatagramSocket udpSocket = new DatagramSocket(8888);
+                              byte[] buffer = new byte[1024];
+                              while (isListening) {
+                                  DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+                                  udpSocket.receive(packet);
+                                  String msg = new String(packet.getData(), 0, packet.getLength());
+                                  if (msg.equals("SCANTOOLS_DISCOVER")) {
+                                      String reply = android.os.Build.MODEL;
+                                      byte[] replyBuf = reply.getBytes();
+                                      DatagramPacket replyPacket = new DatagramPacket(replyBuf, replyBuf.length, packet.getAddress(), packet.getPort());
+                                      udpSocket.send(replyPacket);
+                                  }
+                              }
+                          } catch (Exception e) { e.printStackTrace(); }
+                      }).start();
 
+                      new Thread(() -> {
+                          try {
+                              // 2. 开启 HTTP 接收
                               ServerSocket serverSocket = new ServerSocket(8889);
-                              while (true) {
+                              while (isListening) {
                                   Socket client = serverSocket.accept();
                                   new Thread(() -> handleClient(client)).start();
                               }
@@ -216,7 +243,7 @@ jobs:
                           InputStream in = client.getInputStream();
                           if (currentTreeUri != null) {
                               DocumentFile pickedDir = DocumentFile.fromTreeUri(MainActivity.this, currentTreeUri);
-                              DocumentFile newFile = pickedDir.createFile("application/octet-stream", "received_file.tmp");
+                              DocumentFile newFile = pickedDir.createFile("application/octet-stream", "received_" + System.currentTimeMillis() + ".bin");
                               if (newFile != null) {
                                   OutputStream out = getContentResolver().openOutputStream(newFile.getUri());
                                   byte[] buf = new byte[8192];
@@ -272,7 +299,7 @@ jobs:
           # 3. 确保 documentfile 依赖存在
           echo "dependencies { implementation 'androidx.documentfile:documentfile:1.0.1' }" >> android/app/build.gradle
 
-          # 4. 暴力替换所有图标（如果有 resources/icon.png）
+          # 4. 暴力替换所有图标
           if [ -f "resources/icon.png" ]; then
             for dir in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
               if [ -d "android/app/src/main/res/$dir" ]; then

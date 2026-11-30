@@ -1,12 +1,11 @@
 /* ============================================================
- * ScanTools 互传模块 - 局域网点对点直传版
+ * ScanTools 互传模块 - 局域网直连版
  * ============================================================ */
 const TransferModule = (() => {
   let discoveredDevices = new Set();
   let isReceiverMode = false;
 
   function init() {
-    // 切换 Tab 时自动开始搜索
     document.querySelector('[data-tab="transfer"]')?.addEventListener('click', () => {
       searchDevices();
     });
@@ -21,21 +20,17 @@ const TransferModule = (() => {
     const listEl = document.getElementById('device-list');
     if (!listEl) return;
     
-    listEl.innerHTML = '<div class="hint-text" style="padding: 20px 0;">正在扫描同一 WiFi 下的设备...</div>';
+    listEl.innerHTML = '<div class="hint-text" style="padding: 20px 0;">正在扫描附近的设备...</div>';
     discoveredDevices.clear();
 
     if (window.NativeSAF && window.NativeSAF.startDiscovery) {
       window.NativeSAF.startDiscovery();
     } else {
-      // 浏览器测试模拟
-      setTimeout(() => {
-        onDeviceFound("192.168.1.10", "📱 小米14 (模拟)");
-        onDeviceFound("192.168.1.20", "📱 三星S24 (模拟)");
-      }, 1000);
+      alert('请使用最新打包的 APK 测试');
     }
   }
 
-  // 原生发现设备回调
+  // 原生发现设备后调用此函数
   window.onDeviceFound = function(ip, deviceName) {
     if (discoveredDevices.has(ip)) return;
     discoveredDevices.add(ip);
@@ -56,7 +51,7 @@ const TransferModule = (() => {
     listEl.appendChild(div);
   };
 
-  // 开启本机作为接收端
+  // 开启接收模式
   function toggleReceiver() {
     if (!window.NativeSAF || !window.NativeSAF.startHttpReceiver) {
       alert('请在 App 内测试');
@@ -68,13 +63,13 @@ const TransferModule = (() => {
     
     if (isReceiverMode) {
       window.NativeSAF.startHttpReceiver();
-      alert('✅ 已开启接收模式，请让另一台手机发送文件给你');
+      alert('✅ 已开启接收模式，请让另一台手机点击“搜索设备”发送文件给你');
       if (btn) {
         btn.textContent = "🛑 关闭接收模式";
         btn.classList.replace('btn-blue', 'btn-gray');
       }
     } else {
-      alert('已关闭接收模式（需重启 App 彻底关闭端口）');
+      alert('已关闭接收模式（需重启 App 彻底关闭）');
       if (btn) {
         btn.textContent = "📡 开启接收模式";
         btn.classList.replace('btn-gray', 'btn-blue');
@@ -90,7 +85,11 @@ const TransferModule = (() => {
       const file = e.target.files[0];
       if (!file) return;
       
-      showProgress(file.name, file.size);
+      const progressBar = document.getElementById('transfer-progress-bar');
+      if (progressBar) progressBar.style.display = 'block';
+      document.getElementById('transfer-filename').textContent = file.name;
+      document.getElementById('transfer-progress-fill').style.width = '100%';
+      document.getElementById('transfer-stats').textContent = '正在发送...';
       
       try {
         const response = await fetch(`http://${ip}:8889/upload`, {
@@ -107,21 +106,10 @@ const TransferModule = (() => {
       } catch (err) {
         alert('传输错误: ' + err.message);
       } finally {
-        document.getElementById('transfer-progress-bar').style.display = 'none';
+        if (progressBar) progressBar.style.display = 'none';
       }
     };
     input.click();
-  }
-
-  function showProgress(filename, totalBytes) {
-    const progressBar = document.getElementById('transfer-progress-bar');
-    if (!progressBar) return;
-    
-    progressBar.style.display = 'block';
-    document.getElementById('transfer-filename').textContent = filename;
-    document.getElementById('transfer-progress-fill').style.width = '100%';
-    document.getElementById('transfer-progress-fill').style.backgroundColor = '#4caf50';
-    document.getElementById('transfer-stats').textContent = '正在发送...';
   }
 
   return {
